@@ -378,6 +378,13 @@ ftp_closesocket(int fd,
             console_print(YELLOW "closing connection to %s:%u\n" RESET,
                           inet_ntoa(addr.sin_addr), ntohs(addr.sin_port));
 
+        /* shrink the buffers first: a TIME_WAIT socket keeps its buffer reservation in the socket pool.
+         * Queued data is still sent; only the limit drops. */
+        int small = 1;
+        if (setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &small, sizeof(small)) != 0
+            || setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &small, sizeof(small)) != 0)
+            console_print(RED "setsockopt: shrink %d %s\n" RESET, errno, strerror(errno));
+
         /* shutdown connection */
         rc = shutdown(fd, SHUT_WR);
         if (rc != 0)
