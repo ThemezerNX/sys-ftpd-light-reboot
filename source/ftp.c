@@ -45,6 +45,7 @@
 #define XFER_BUFFERSIZE 0x4000
 #define FILE_BUFFERSIZE 0x8000
 #define CMD_BUFFERSIZE 0x1000
+#define DATA_CONNECT_TIMEOUT 10 /* seconds from RETR/STOR/LIST until the data connection must be up */
 
 int LISTEN_PORT;
 //#define LISTEN_PORT 5000
@@ -1731,6 +1732,14 @@ ftp_session_poll(ftp_session_t* session)
                 break;
             }
         }
+    }
+
+    /* the stack can reset a data connection before we accept it; fail fast instead of hanging */
+    if (session->cmd_fd >= 0 && session->state == DATA_CONNECT_STATE
+        && time(NULL) - session->timestamp >= DATA_CONNECT_TIMEOUT)
+    {
+        ftp_session_set_state(session, COMMAND_STATE, CLOSE_PASV | CLOSE_DATA);
+        ftp_send_response(session, 425, "Failed to establish connection\r\n");
     }
 
     /* still connected to peer; return next session */
