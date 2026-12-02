@@ -43,7 +43,6 @@
 #define POLL_UNKNOWN (~(POLLIN | POLLPRI | POLLOUT))
 
 #define XFER_BUFFERSIZE 0x4000
-#define SOCK_BUFFERSIZE 0x4000
 #define FILE_BUFFERSIZE 0x8000
 #define CMD_BUFFERSIZE 0x1000
 
@@ -300,8 +299,6 @@ static in_port_t data_port = DATA_PORT;
 #endif
 /*! list of ftp sessions */
 static ftp_session_t* sessions = NULL;
-/*! socket buffersize */
-static int sock_buffersize = SOCK_BUFFERSIZE;
 /*! server start time */
 static time_t start_time = 0;
 
@@ -345,38 +342,6 @@ ftp_set_socket_nonblocking(int fd)
     if (rc != 0)
     {
         console_print(RED "fcntl: %d %s\n" RESET, errno, strerror(errno));
-        return -1;
-    }
-
-    return 0;
-}
-
-/*! set socket options
- *
- *  @param[in] fd socket
- *
- *  @returns failure
- */
-static int
-ftp_set_socket_options(int fd)
-{
-    int rc;
-
-    /* increase receive buffer size */
-    rc = setsockopt(fd, SOL_SOCKET, SO_RCVBUF,
-                    &sock_buffersize, sizeof(sock_buffersize));
-    if (rc != 0)
-    {
-        console_print(RED "setsockopt: SO_RCVBUF %d %s\n" RESET, errno, strerror(errno));
-        return -1;
-    }
-
-    /* increase send buffer size */
-    rc = setsockopt(fd, SOL_SOCKET, SO_SNDBUF,
-                    &sock_buffersize, sizeof(sock_buffersize));
-    if (rc != 0)
-    {
-        console_print(RED "setsockopt: SO_SNDBUF %d %s\n" RESET, errno, strerror(errno));
         return -1;
     }
 
@@ -1381,15 +1346,6 @@ ftp_session_connect(ftp_session_t* session)
     if (session->data_fd < 0)
     {
         console_print(RED "socket: %d %s\n" RESET, errno, strerror(errno));
-        return -1;
-    }
-
-    /* set socket options */
-    rc = ftp_set_socket_options(session->data_fd);
-    if (rc != 0)
-    {
-        ftp_closesocket(session->data_fd, false);
-        session->data_fd = -1;
         return -1;
     }
 
@@ -3476,16 +3432,6 @@ FTP_DECLARE(PASV)
     if (session->pasv_fd < 0)
     {
         console_print(RED "socket: %d %s\n" RESET, errno, strerror(errno));
-        ftp_send_response(session, 451, "\r\n");
-        return;
-    }
-
-    /* set the socket options */
-    rc = ftp_set_socket_options(session->pasv_fd);
-    if (rc != 0)
-    {
-        /* failed to set socket options */
-        ftp_session_close_pasv(session);
         ftp_send_response(session, 451, "\r\n");
         return;
     }
