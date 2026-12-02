@@ -1211,8 +1211,8 @@ ftp_session_new(int listen_fd)
     {
         rc = errno;
         console_print(RED "accept: %d %s\n" RESET, (int)rc, strerror(rc));
-        /* only a lost network needs a restart; anything else would drop every session */
-        return rc == ENETDOWN ? -1 : 0;
+        /* restart only if the network or the listen socket is gone; anything else would drop every session */
+        return (rc == ENETDOWN || rc == EBADF || rc == EINVAL || rc == ENOTSOCK) ? -1 : 0;
     }
 
     console_print(CYAN "accepted connection from %s:%u\n" RESET,
@@ -1223,6 +1223,7 @@ ftp_session_new(int listen_fd)
     if (session == NULL)
     {
         console_print(RED "failed to allocate session\n" RESET);
+        send(new_fd, "421 Too many connections\r\n", 26, 0);
         ftp_closesocket(new_fd, true);
         return 0;
     }
