@@ -1227,6 +1227,8 @@ ftp_session_destroy(ftp_session_t* session)
 /*! allocate new ftp session
  *
  *  @param[in] listen_fd socket to accept connection from
+ *
+ *  @returns -1 if the server must restart, 0 otherwise
  */
 static int
 ftp_session_new(int listen_fd)
@@ -1241,8 +1243,10 @@ ftp_session_new(int listen_fd)
     new_fd = accept(listen_fd, (struct sockaddr*)&addr, &addrlen);
     if (new_fd < 0)
     {
-        console_print(RED "accept: %d %s\n" RESET, errno, strerror(errno));
-        return -1;
+        rc = errno;
+        console_print(RED "accept: %d %s\n" RESET, (int)rc, strerror(rc));
+        /* only a lost network needs a restart; anything else would drop every session */
+        return rc == ENETDOWN ? -1 : 0;
     }
 
     console_print(CYAN "accepted connection from %s:%u\n" RESET,
@@ -1254,7 +1258,7 @@ ftp_session_new(int listen_fd)
     {
         console_print(RED "failed to allocate session\n" RESET);
         ftp_closesocket(new_fd, true);
-        return -1;
+        return 0;
     }
 
     /* initialize session */
@@ -1290,7 +1294,7 @@ ftp_session_new(int listen_fd)
         console_print(RED "getsockname: %d %s\n" RESET, errno, strerror(errno));
         ftp_send_response(session, 451, "Failed to get connection info\r\n");
         ftp_session_destroy(session);
-        return -1;
+        return 0;
     }
 
     session->cmd_fd = new_fd;
