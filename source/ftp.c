@@ -361,7 +361,6 @@ ftp_closesocket(int fd,
     int rc;
     struct sockaddr_in addr;
     socklen_t addrlen = sizeof(addr);
-    struct pollfd pollinfo;
 
     //  console_print("0x%X\n", socketGetLastBsdResult());
 
@@ -389,27 +388,10 @@ ftp_closesocket(int fd,
         rc = shutdown(fd, SHUT_WR);
         if (rc != 0)
             console_print(RED "shutdown: %d %s\n" RESET, errno, strerror(errno));
-
-        /* wait for client to close connection */
-        pollinfo.fd = fd;
-        pollinfo.events = POLLIN;
-        pollinfo.revents = 0;
-        rc = poll(&pollinfo, 1, 250);
-        if (rc < 0)
-            console_print(RED "poll: %d %s\n" RESET, errno, strerror(errno));
     }
 
-    /* set linger to 0 */
-    struct linger linger;
-    linger.l_onoff = 1;
-    linger.l_linger = 0;
-    rc = setsockopt(fd, SOL_SOCKET, SO_LINGER,
-                    &linger, sizeof(linger));
-    if (rc != 0)
-        console_print(RED "setsockopt: SO_LINGER %d %s\n" RESET,
-                      errno, strerror(errno));
-
-    /* close socket */
+    /* graceful close: the stack still delivers queued data to a slow client.
+     * SO_LINGER 0 would reset the connection and cut off the end of a download. */
     rc = close(fd);
     if (rc != 0)
         console_print(RED "close: %d %s\n" RESET, errno, strerror(errno));
