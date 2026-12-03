@@ -148,7 +148,11 @@ int main(int argc, char** argv)
             ftp_exit();
         }
         else
-            status = LOOP_EXIT;
+            status = LOOP_RESTART; /* the network may still be coming back after a wake */
+
+        /* pace restarts, so a stack that keeps failing does not spin */
+        if (status == LOOP_RESTART)
+            svcSleepThread(1e+9);
     }
     ftp_post_exit();
 

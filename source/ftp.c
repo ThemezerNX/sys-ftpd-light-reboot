@@ -302,6 +302,8 @@ static in_port_t data_port = DATA_PORT;
 static ftp_session_t* sessions = NULL;
 /*! server start time */
 static time_t start_time = 0;
+/*! first and latest second (uptime, immune to clock syncs) of the current run of accept failures */
+static u64 accept_fail_first = 0, accept_fail_last = 0;
 
 /*! Allocate a new data port
  *
@@ -1198,11 +1200,18 @@ ftp_session_new(int listen_fd)
     new_fd = accept(listen_fd, (struct sockaddr*)&addr, &addrlen);
     if (new_fd < 0)
     {
-        rc = errno;
-        console_print(RED "accept: %d %s\n" RESET, (int)rc, strerror(rc));
-        /* restart only if the network or the listen socket is gone; anything else would drop every session */
-        return (rc == ENETDOWN || rc == EBADF || rc == EINVAL || rc == ENOTSOCK) ? -1 : 0;
+        /* a bad client fails accept once; a listen socket the stack killed (sleep, network loss)
+         * fails on every tick, with whatever errno. Restart only after 2 s of unbroken failures. */
+        u64 now = armTicksToNs(armGetSystemTick()) / 1000000000;
+        if (now - accept_fail_last > 1)
+        {
+            accept_fail_first = now;
+            console_print(RED "accept: %d %s\n" RESET, errno, strerror(errno));
+        }
+        accept_fail_last = now;
+        return now - accept_fail_first >= 2 ? -1 : 0;
     }
+    accept_fail_last = 0;
 
     console_print(CYAN "accepted connection from %s:%u\n" RESET,
                   inet_ntoa(addr.sin_addr), ntohs(addr.sin_port));
@@ -1924,6 +1933,8 @@ int ftp_init(void)
 {
     int rc = 0;
 
+    accept_fail_last = 0;
+
     /* allocate socket to listen for clients */
     listenfd = socket(AF_INET, SOCK_STREAM, 0);
     if (listenfd < 0)
@@ -2026,22 +2037,23 @@ ftp_loop(void)
     rc = poll(&pollinfo, 1, 0);
     if (rc < 0)
     {
-        /* wifi got disabled */
-        console_print(RED "poll: FAILED!\n" RESET);
-
-        if (errno == ENETDOWN)
-            return LOOP_RESTART;
-
-        console_print(RED "poll: %d %s\n" RESET, errno, strerror(errno));
-        return LOOP_EXIT;
+        /* wifi got disabled, or the stack dropped the socket */
+        console_print(RED "poll: %d %s, restarting\n" RESET, errno, strerror(errno));
+        return LOOP_RESTART;
     }
     else if (rc > 0)
     {
-        if (pollinfo.revents & POLLIN)
+        if (pollinfo.revents & (POLLERR | POLLHUP | POLLNVAL))
+        {
+            console_print(RED "listenfd: revents=0x%08X, restarting\n" RESET, pollinfo.revents);
+            return LOOP_RESTART;
+        }
+        else if (pollinfo.revents & POLLIN)
         {
             /* we got a new client */
             if (ftp_session_new(listenfd) != 0)
             {
+                console_print(RED "accept keeps failing, restarting\n" RESET);
                 return LOOP_RESTART;
             }
         }
