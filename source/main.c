@@ -26,6 +26,47 @@ u32 __nx_applet_type = AppletType_None;
 // We're a sysmodule and don't need multithreaded FS. Use 1 session instead of default 3.
 u32 __nx_fs_num_sessions = 1;
 
+// psc:m sleep/wake subscription: the stack kills our sockets during sleep, so restart on wake
+static Result psc_rc;
+static PscPmModule psc_module;
+static Thread psc_thread;
+static bool woke = false;
+
+static void psc_poller(void* arg)
+{
+    (void)arg;
+    PscPmState state;
+    u32 flags;
+    while (R_SUCCEEDED(eventWait(&psc_module.event, UINT64_MAX)))
+    {
+        if (R_FAILED(pscPmModuleGetRequest(&psc_module, &state, &flags)))
+            continue;
+        if (state == PscPmState_Awake)
+            __atomic_store_n(&woke, true, __ATOMIC_SEQ_CST);
+        /* acknowledge at once: an unacknowledged request stalls the console's sleep */
+        pscPmModuleAcknowledge(&psc_module, state);
+    }
+}
+
+static void psc_init(void)
+{
+    if (R_SUCCEEDED(psc_rc))
+        /* 0x7E: an id no system module uses */
+        psc_rc = pscmGetPmModule(&psc_module, (PscPmModuleId)0x7E, NULL, 0, true);
+    if (R_FAILED(psc_rc))
+        goto fail;
+    psc_rc = threadCreate(&psc_thread, psc_poller, NULL, NULL, 0x1000, 0x2C, -2);
+    if (R_SUCCEEDED(psc_rc) && R_FAILED(psc_rc = threadStart(&psc_thread)))
+        threadClose(&psc_thread);
+    if (R_SUCCEEDED(psc_rc))
+        return;
+    /* nobody would acknowledge sleep requests: unregister */
+    pscPmModuleFinalize(&psc_module);
+    pscPmModuleClose(&psc_module);
+fail:
+    console_print("psc: 0x%X, no restart on wake\n", psc_rc);
+}
+
 // setup a fake heap
 char fake_heap[HEAP_SIZE];
 
@@ -67,6 +108,7 @@ void __appInit(void)
         .sb_efficiency = 1,
     };
     R_ASSERT(socketInitialize(&socketInitConfig));
+    psc_rc = pscmInitialize(); /* optional: the accept/poll checks still restart without it */
     smExit();
 }
 
@@ -96,6 +138,11 @@ static loop_status_t loop(loop_status_t (*callback)(void))
             return status;
         if (isPaused())
             return LOOP_RESTART;
+        if (__atomic_exchange_n(&woke, false, __ATOMIC_SEQ_CST))
+        {
+            console_print("woke from sleep, restarting\n");
+            return LOOP_RESTART;
+        }
     }
     return LOOP_EXIT;
 }
@@ -119,6 +166,7 @@ int main(int argc, char** argv)
     ini_gets("Pause", "disabled:", "0", buffer, 100, CONFIGPATH);
 
     initPads();
+    psc_init();
 
     //Checks if pausing is disabled in the config file, in which case it skips the entire pause initialization
     if (strncmp(buffer, "1", 4) != 0)

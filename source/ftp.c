@@ -302,8 +302,9 @@ static in_port_t data_port = DATA_PORT;
 static ftp_session_t* sessions = NULL;
 /*! server start time */
 static time_t start_time = 0;
-/*! first and latest second (uptime, immune to clock syncs) of the current run of accept failures */
+/*! current run of accept failures: first and latest ms of uptime (immune to clock syncs), and count */
 static u64 accept_fail_first = 0, accept_fail_last = 0;
+static unsigned accept_fail_count = 0;
 
 /*! Allocate a new data port
  *
@@ -1200,18 +1201,21 @@ ftp_session_new(int listen_fd)
     new_fd = accept(listen_fd, (struct sockaddr*)&addr, &addrlen);
     if (new_fd < 0)
     {
-        /* a bad client fails accept once; a listen socket the stack killed (sleep, network loss)
-         * fails on every tick, with whatever errno. Restart only after 2 s of unbroken failures. */
-        u64 now = armTicksToNs(armGetSystemTick()) / 1000000000;
-        if (now - accept_fail_last > 1)
+        /* a bad client fails accept once per connection; a listen socket the stack killed (sleep,
+         * network loss) fails on every loop pass, with whatever errno. Restart only after a run of
+         * at least 20 failures over at least 2 s; a success or a gap over 1 s ends the run. */
+        u64 now = armTicksToNs(armGetSystemTick()) / 1000000;
+        if (accept_fail_count == 0 || now - accept_fail_last > 1000)
         {
             accept_fail_first = now;
+            accept_fail_count = 0;
             console_print(RED "accept: %d %s\n" RESET, errno, strerror(errno));
         }
         accept_fail_last = now;
-        return now - accept_fail_first >= 2 ? -1 : 0;
+        accept_fail_count++;
+        return (now - accept_fail_first >= 2000 && accept_fail_count >= 20) ? -1 : 0;
     }
-    accept_fail_last = 0;
+    accept_fail_count = 0;
 
     console_print(CYAN "accepted connection from %s:%u\n" RESET,
                   inet_ntoa(addr.sin_addr), ntohs(addr.sin_port));
@@ -1933,7 +1937,7 @@ int ftp_init(void)
 {
     int rc = 0;
 
-    accept_fail_last = 0;
+    accept_fail_count = 0;
 
     /* allocate socket to listen for clients */
     listenfd = socket(AF_INET, SOCK_STREAM, 0);
