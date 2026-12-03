@@ -5,6 +5,7 @@
 #include "console.h"
 #include "ftp.h"
 #include <errno.h>
+#include <stdalign.h>
 #include <malloc.h>
 #include <stdarg.h>
 #include <stdlib.h>
@@ -30,6 +31,7 @@ u32 __nx_fs_num_sessions = 1;
 static Result psc_rc;
 static PscPmModule psc_module;
 static Thread psc_thread;
+alignas(0x1000) static u8 psc_stack[0x1000];
 static bool woke = false;
 
 static void psc_poller(void* arg)
@@ -46,16 +48,17 @@ static void psc_poller(void* arg)
         /* acknowledge at once: an unacknowledged request stalls the console's sleep */
         pscPmModuleAcknowledge(&psc_module, state);
     }
+    pscPmModuleFinalize(&psc_module);
 }
 
 static void psc_init(void)
 {
     if (R_SUCCEEDED(psc_rc))
-        /* 0x7E: an id no system module uses */
-        psc_rc = pscmGetPmModule(&psc_module, (PscPmModuleId)0x7E, NULL, 0, true);
+        /* 0x4654 ('FT'): 0x7E is taken by sys-con and others, and psc refuses duplicates */
+        psc_rc = pscmGetPmModule(&psc_module, (PscPmModuleId)0x4654, NULL, 0, true);
     if (R_FAILED(psc_rc))
         goto fail;
-    psc_rc = threadCreate(&psc_thread, psc_poller, NULL, NULL, 0x1000, 0x2C, -2);
+    psc_rc = threadCreate(&psc_thread, psc_poller, NULL, psc_stack, sizeof(psc_stack), 0x2C, -2);
     if (R_SUCCEEDED(psc_rc) && R_FAILED(psc_rc = threadStart(&psc_thread)))
         threadClose(&psc_thread);
     if (R_SUCCEEDED(psc_rc))
@@ -186,7 +189,8 @@ int main(int argc, char** argv)
             svcSleepThread(1e+9);
         }
 
-        /* initialize ftp subsystem */
+        /* initialize ftp subsystem; a wake before this needs no second restart */
+        __atomic_store_n(&woke, false, __ATOMIC_SEQ_CST);
         if (ftp_init() == 0)
         {
             /* ftp loop */
